@@ -2,7 +2,9 @@
 
 An interactive page that animates how reads and writes travel between an app, a cache and a database, with the matching line of Java highlighted at each step.
 
-Open `index.html` in a browser. There is no build step and nothing to install.
+**Live:** https://baarayy.github.io/caching-strategies/
+
+To run it locally, open `index.html` in a browser. There is no build step and nothing to install.
 
 ## What it covers
 
