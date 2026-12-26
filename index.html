@@ -1,0 +1,539 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Caching strategies lab</title>
+<meta name="claude:search" content="Interactive animated explainer of caching strategies for reads and writes: cache-aside, read-through, refresh-ahead, write-through, write-behind and write-around. Pick a strategy, press read, write, crash or skip time, and watch packets move between app, cache and database while the matching Java line lights up. Includes a latency comparison, a cache stampede simulator and a stale-write race. Bold vermilion, black and white look.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;600;700&family=Sofia+Sans+Condensed:wght@800&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#120d0b);--ink:light-dark(#120d0b,#fbf3ef);--soft:light-dark(#5c504a,#c0b0a8);--line:light-dark(#d9d0cb,#43352f);--hot:#ff4a1c;--on:#120d0b;--node:light-dark(#fff,#120d0b)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:16px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 "Instrument Sans",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Sofia Sans Condensed","Arial Narrow",sans-serif;font-weight:800;line-height:1.05;margin:0;text-wrap:balance}
+h1{font-size:clamp(36px,5vw,52px)}h2{font-size:clamp(32px,4vw,44px)}h3{font-size:26px}
+p{margin:0;max-width:68ch}
+.band{padding:clamp(28px,4vw,60px) max(5vw,16px)}
+button{font:600 16px/1.2 "Instrument Sans",system-ui,sans-serif;min-height:44px;padding:8px 14px;border:2px solid currentColor;border-radius:4px;background:none;color:inherit;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+pre{margin:0;overflow-x:auto;font:14px/1.65 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;tab-size:2}
+pre span{display:block;width:max-content;min-width:100%;padding:0 10px;border-radius:3px;min-height:1.65em}
+pre .on{background:var(--hot);color:var(--on);font-weight:600}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+@media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+
+<style>
+.head{padding-block:28px 22px;display:grid;gap:18px}
+.tabs{display:grid;grid-template-columns:repeat(2,minmax(0,max-content));gap:14px 36px}
+.tabs b{display:block;margin-bottom:6px}
+@media(max-width:860px){.tabs{grid-template-columns:minmax(0,1fr)}}
+.lab{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr)}
+.stage{background:var(--hot);color:var(--on);padding:24px 24px 24px max(5vw,16px);display:grid;gap:16px;align-content:start}
+.stage :focus-visible{outline-color:var(--on)}
+.stage button[aria-pressed=true],.stage .go{background:var(--on);color:#fff;border-color:var(--on)}
+.world{position:relative;height:430px}
+.world svg{position:absolute;inset:0;width:100%;height:100%}
+.world path{fill:none;stroke:var(--on);stroke-width:3}
+.world path.off{stroke-width:2;stroke-dasharray:2 9;opacity:.35}
+.node{position:absolute;background:var(--node);color:var(--ink);border-radius:6px;padding:10px 12px;width:43%;max-width:270px;outline:0 solid var(--on);transition:outline-width .15s}
+.node.lit{outline-width:6px}
+.node h3{font-size:24px;display:flex;justify-content:space-between;align-items:baseline;gap:6px}
+.node h3 small{font:400 13px "Instrument Sans",sans-serif;color:var(--soft);white-space:nowrap}
+#app{left:50%;top:0;transform:translateX(-50%);height:96px}
+#cache{left:0;bottom:0;height:190px}#db{right:0;bottom:0;height:190px}
+.kv{position:relative;display:flex;gap:8px;align-items:center;height:42px;border-top:1px solid var(--line);font-size:15px;font-variant-numeric:tabular-nums}
+.kv:first-of-type{margin-top:8px}
+.kv b{font-size:17px}.kv em{margin-left:auto;font-style:normal;font-size:13px;font-weight:600;padding:1px 6px;border-radius:3px}
+.kv .stale{background:var(--hot);color:var(--on)}.kv .dirty{background:var(--ink);color:var(--bg)}
+.kv i{position:absolute;left:0;bottom:1px;height:4px;background:var(--hot);transition:width .4s}
+.kv.none{color:var(--soft)}
+.pk{position:absolute;left:0;top:0;z-index:3;background:var(--on);color:#fff;font-weight:600;font-size:15px;padding:5px 10px;border-radius:99px;white-space:nowrap;pointer-events:none;visibility:hidden;outline:2px solid #fff}
+.pk.bg{background:#fff;color:var(--on);outline:2px dashed var(--on)}
+.say{min-height:4.7em;font-size:17px;font-weight:600;max-width:60ch}
+.code{padding:24px max(5vw,16px) 24px 28px;display:grid;gap:16px;align-content:start}
+.code .row{justify-content:space-between}
+@media(max-width:900px){.lab{grid-template-columns:minmax(0,1fr)}.stage,.code{padding-inline:max(5vw,16px)}}
+@media(max-width:460px){.node{padding:8px}.kv{gap:5px}.kv em{padding:1px 4px}.node h3{font-size:19px}}
+.log{display:grid;gap:6px;padding:0;margin:0;list-style:none}
+.log li{display:grid;grid-template-columns:9.5em minmax(0,1fr);gap:10px;align-items:center;font-size:15px}
+.bar{display:flex;align-items:center;gap:8px;white-space:nowrap;font-variant-numeric:tabular-nums}
+.bar u{flex:none;height:18px;background:var(--hot);min-width:3px}
+.bar u.b{background:repeating-linear-gradient(135deg,var(--ink) 0 2px,transparent 2px 6px);outline:1px solid var(--ink);outline-offset:-1px}
+</style>
+
+<header class="band head">
+  <h1>Caching strategies, one request at a time</h1>
+  <p>Every strategy answers two questions: who talks to the database, and when does the app get to stop waiting? Pick one, send requests, and follow the packet and the highlighted line of Java.</p>
+  <nav class="tabs" aria-label="Strategy">
+    <div><b>Getting data into the cache (reads)</b><div class="row" id="tabs-read"></div></div>
+    <div><b>Changing data (writes)</b><div class="row" id="tabs-write"></div></div>
+  </nav>
+</header>
+
+<main>
+<section class="lab" aria-label="Simulator">
+  <div class="stage">
+    <div class="row" id="ops">
+      <button id="op-read">Read</button><button id="op-write">Write +$5</button>
+      <button id="op-skip">Skip 4 s</button><button id="op-ext">Change DB directly</button><button id="op-crash">Crash cache</button>
+    </div>
+    <div class="row" id="keys" role="group" aria-label="Product to use"></div>
+    <div class="world" id="world">
+      <svg aria-hidden="true"><path id="w-app-cache"/><path id="w-app-db"/><path id="w-cache-db"/></svg>
+      <div class="node" id="app"><h3>App</h3><div id="appsay"></div></div>
+      <div class="node" id="cache"><h3>Cache <small>1 ms</small></h3><div id="cacherows"></div></div>
+      <div class="node" id="db"><h3>Database <small>40 ms</small></h3><div id="dbrows"></div></div>
+      <div class="pk" id="pk"></div>
+    </div>
+    <p class="say" id="say" aria-live="polite"></p>
+    <div class="row">
+      <button class="go" id="story">Play the story</button><button id="pause">Pause</button><button id="step">Next step</button>
+      <button id="speed">Speed 1×</button><button id="reset">Reset</button>
+    </div>
+  </div>
+  <div class="code">
+    <div class="row"><h2 id="name"></h2><button id="copy">Copy code</button></div>
+    <p id="idea"></p>
+    <pre id="src" tabindex="0" aria-label="Java code"></pre>
+    <h3>How long the app waited</h3>
+    <ul class="log" id="log"></ul>
+    <p style="font-size:14px;color:var(--soft)">Solid is time the app waits. Striped is work done after it got its answer. Prices and latencies are sample values: 1 ms per cache trip, 40 ms per database trip, 10 s time to live (the thin bar under each cached row).</p>
+  </div>
+</section>
+
+<style>
+.cmp{border-top:3px solid var(--ink);display:grid;gap:26px}
+.cmp article{display:grid;grid-template-columns:minmax(0,11em) minmax(0,1.1fr) minmax(0,1.2fr);gap:12px 32px;padding-bottom:26px;border-bottom:1px solid var(--line)}
+.cmp article:last-child{border:0;padding:0}
+.cmp .t{display:grid;grid-template-columns:6em minmax(0,1fr);gap:4px 10px;align-content:start;font-size:15px}
+.cmp dl{margin:0;display:grid;gap:6px;font-size:16px}.cmp dt{font-weight:700;display:inline}.cmp dd{display:inline;margin:0}
+@media(max-width:860px){.cmp article{grid-template-columns:minmax(0,1fr)}}
+</style>
+<section class="band cmp">
+  <div style="display:grid;gap:12px">
+    <h2>What each one costs you</h2>
+    <p>These waits come from running the simulator above. Reads and writes are separate choices, so real systems pair one of each. Cache-aside with delete-on-write is the usual starting point.</p>
+  </div>
+  <div id="cmp" style="display:grid;gap:26px"></div>
+</section>
+
+<style>
+.st{background:var(--hot);color:var(--on)}
+.st :focus-visible{outline-color:var(--on)}
+.st button[aria-pressed=true],.st .go{background:var(--on);color:#fff;border-color:var(--on)}
+.two{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:28px clamp(28px,4vw,56px);align-items:start}
+.two>div{display:grid;gap:16px}
+@media(max-width:860px){.two{grid-template-columns:minmax(0,1fr)}}
+.herd{position:relative;height:250px;background:var(--node);color:var(--ink);border-radius:6px;overflow:hidden}
+.herd b{position:absolute;top:10px;font-size:15px}
+.herd hr{position:absolute;top:0;bottom:0;margin:0;border:0;border-left:2px solid var(--line)}
+.herd s{position:absolute;width:12px;height:12px;border-radius:50%;background:var(--hot);transition:left .8s ease-in-out,top .8s ease-in-out}
+.herd s.w{background:var(--ink)}
+.big{font:800 clamp(44px,7vw,76px)/1 "Sofia Sans Condensed","Arial Narrow",sans-serif}
+input[type=range]{width:100%;height:44px;accent-color:var(--on)}
+.box{background:var(--node);color:var(--ink);border-radius:6px;padding:14px 6px}
+</style>
+<section class="band st">
+  <div class="two">
+    <div>
+      <h2>Stampede: one popular key expires</h2>
+      <p>Every request that arrives during the reload also misses. Without protection, each one runs the same query.</p>
+      <div class="herd" id="herd" aria-hidden="true"><hr style="left:36%"><hr style="left:68%"><b style="left:4%">Requests</b><b style="left:39%">Cache</b><b style="left:71%">Database</b></div>
+      <label for="herdn">Requests at the same moment: <strong id="herdv">30</strong></label>
+      <input type="range" id="herdn" min="2" max="60" value="30">
+      <div class="row"><button id="h-naive" aria-pressed="true">No protection</button><button id="h-single" aria-pressed="false">One loader per key</button><button class="go" id="h-run">Expire the key</button></div>
+    </div>
+    <div>
+      <div><div class="big" id="herdq">30</div><strong id="herdt">identical database queries</strong></div>
+      <div class="box"><pre id="herdc"></pre></div>
+      <p id="herdp"></p>
+    </div>
+  </div>
+</section>
+
+<style>
+.seq{display:grid;gap:0;margin:0;padding:0;list-style:none;border-top:3px solid var(--ink)}
+.seq li{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 5.2em 5.2em;gap:10px;padding:11px 8px;border-bottom:1px solid var(--line);font-size:15px;transition:background .2s}
+.seq li.on{background:var(--hot);color:var(--on)}
+.seq .hd{font-weight:700}
+.seq strong{white-space:nowrap}
+@media(max-width:460px){.seq li{grid-template-columns:minmax(0,1fr) minmax(0,1fr) 3.4em 3.4em;gap:7px;padding-inline:4px;font-size:14px}}
+</style>
+<section class="band">
+  <div class="two">
+    <div>
+      <h2>The race that leaves old data behind</h2>
+      <p>Cache-aside deletes the key after a write, yet a slow reader can still put the old price back.</p>
+      <ol class="seq" id="seq"></ol>
+      <div class="row"><button id="r-plain" aria-pressed="true">Plain cache-aside</button><button id="r-ver" aria-pressed="false">With a version check</button><button id="r-play">Play</button></div>
+    </div>
+    <div>
+      <h3 id="raceh"></h3>
+      <p id="racep"></p>
+      <pre id="racec" tabindex="0" aria-label="Java code for the race"></pre>
+    </div>
+  </div>
+</section>
+</main>
+
+<script>
+{
+const $=i=>document.getElementById(i), esc=s=>String(s).replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const still=matchMedia('(prefers-reduced-motion:reduce)').matches;
+const KEYS=['tea','mug','pot'], TTL=10, REFRESH=6;
+const fresh=()=>({cache:{},db:{tea:20,mug:35,pot:50},lost:0,got:''});
+
+/* ---------- the model: each operation yields steps; state changes when a step lands ---------- */
+const put=(S,k,v,dirty=false)=>{S.cache[k]={v,age:0,dirty}};
+const mv=(from,to,text,ms,line,say,act,bg)=>({from,to,text,ms,line,say,act,bg});
+const at=(node,line,say,act,bg)=>({from:node,to:node,text:'',ms:0,line,say,act,bg});
+const C=.5, D=20; // one-way trip in ms
+
+function*asideRead(S,k){
+  yield mv('app','cache','get '+k,C,'r1',`The app asks the cache for ${k}.`);
+  const h=S.cache[k];
+  if(h){yield mv('cache','app','$'+h.v,C,'r2',h.dirty?`Hit, and newer than the database, which hasn't been told yet.`:h.v===S.db[k]?`Hit. The database never hears about it.`:`Hit, but stale: the database says $${S.db[k]}. The app can't tell.`,()=>S.got='$'+h.v);return h.v===S.db[k]||h.dirty?'hit':'stale hit'}
+  yield mv('cache','app','miss',C,'r2',`Miss. Now it is the app's job to go and find the value.`);
+  yield mv('app','db','find '+k,D,'r3',`The app queries the database itself.`);
+  const v=S.db[k];
+  yield mv('db','app','$'+v,D,'r3',`The slow trip. Only the first reader pays for it.`,()=>S.got='$'+v);
+  yield mv('app','cache','set $'+v,C,'r4',`The app stores a copy so the next read is fast.`,()=>put(S,k,v));
+  yield mv('cache','app','ok',C,'r5',`Done. The cache fills only with data someone asked for.`);
+  return'miss';
+}
+function*deleteWrite(S,k,v){
+  yield mv('app','db','save $'+v,D,'w1',`The database is updated first, because it holds the truth.`,()=>S.db[k]=v);
+  yield mv('db','app','ok',D,'w1',`Saved. Until the next step, the cached copy is out of date.`);
+  yield mv('app','cache','delete '+k,C,'w2',`Delete the copy rather than update it. Two writers updating the cache could land in the wrong order.`,()=>delete S.cache[k]);
+  yield mv('cache','app','ok',C,'w2',`Done. The next read misses and loads the new price.`,()=>S.got='saved');
+}
+function*throughRead(S,k,ahead){
+  yield mv('app','cache','get '+k,C,'r1',`The app asks the cache. That is all the app ever does.`);
+  const h=S.cache[k];
+  if(h){
+    const due=ahead&&h.age>=REFRESH;
+    yield mv('cache','app','$'+h.v,C,'r1',due?`Hit, and the entry is ${h.age} s old. The app gets the current copy straight away.`:h.v===S.db[k]?`Hit. Answered from memory.`:`Hit, but stale: the database says $${S.db[k]}.`,()=>S.got='$'+h.v);
+    if(due){
+      yield mv('cache','db','find '+k,D,'l2',`Past ${REFRESH} s, so the cache reloads in the background. Nobody is waiting.`,null,1);
+      const v=S.db[k];
+      yield mv('db','cache','$'+v,D,'l2',`The entry is fresh again before it could expire.`,()=>put(S,k,v),1);
+      return'hit, refreshed';
+    }
+    return h.v===S.db[k]?'hit':'stale hit';
+  }
+  yield mv('cache','db','find '+k,D,'l1',`Miss. The cache calls the loader and fetches the value itself.`);
+  const v=S.db[k];
+  yield mv('db','cache','$'+v,D,'l1',`The cache keeps a copy on the way back.`,()=>put(S,k,v));
+  yield mv('cache','app','$'+v,C,'r1',`The app sees a slow get, and no loading code.`,()=>S.got='$'+v);
+  return'miss';
+}
+function*throughWrite(S,k,v){
+  yield mv('app','cache','put $'+v,C,'w1',`The app writes to the cache only.`);
+  yield mv('cache','db','save $'+v,D,'s1',`The cache passes the write on, and the app keeps waiting.`,()=>S.db[k]=v);
+  yield mv('db','cache','ok',D,'s1',`The database confirms.`);
+  yield at('cache','s2',`Now the cache stores its copy. Both agree.`,()=>put(S,k,v));
+  yield mv('cache','app','ok',C,'w1',`Done. Slow write, but the next read is a fresh hit.`,()=>S.got='saved');
+}
+function*behindWrite(S,k,v){
+  yield mv('app','cache','put $'+v,C,'w1',`The app writes to the cache.`);
+  const again=S.cache[k]?.dirty;
+  yield at('cache','s1',again?`Second write before a flush. It replaces the first, so the database will see one save.`:`Stored in memory and marked unsaved. The database knows nothing yet.`,()=>put(S,k,v,true));
+  yield mv('cache','app','ok',C,'w1',`The app is told "saved" after 1 ms. That is a promise, not a fact.`,()=>S.got='saved');
+}
+function*flush(S){
+  for(const k of KEYS){const e=S.cache[k];if(!e?.dirty)continue;const v=e.v;
+    yield mv('cache','db','save $'+v,D,'f1',`The timer fires and the cache saves ${k} in the background.`,()=>S.db[k]=v,1);
+    yield mv('db','cache','ok',D,'f2',`Confirmed. Only now is the write safe.`,()=>e.dirty=false,1);}
+}
+function*aroundWrite(S,k,v){
+  yield mv('app','db','save $'+v,D,'w1',`The write goes around the cache, straight to the database.`,()=>S.db[k]=v);
+  yield mv('db','app','ok',D,'w1',S.cache[k]?`Done, but the cache still holds the old price. Readers see it until it expires.`:`Done. Data nobody reads never takes up cache space.`,()=>S.got='saved');
+}
+
+const J={
+asideRead:`|Price read(String key) {
+r1|    Price hit = cache.get(key);
+r2|    if (hit != null) return hit;
+|
+r3|    Price price = db.find(key);
+r4|    cache.set(key, price, TTL);
+r5|    return price;
+|}`,
+delWrite:`|void write(String key, Price price) {
+w1|    db.save(key, price);
+w2|    cache.delete(key);
+|}`};
+const LIST=[
+{id:'cache-aside',kind:'read',name:'Cache-aside',idea:'The app does the work: check the cache, fall back to the database, then store a copy.',
+ wires:['app-cache','app-db'],read:asideRead,write:deleteWrite,story:['read','read','write','read'],
+ code:J.asideRead+'\n|\n'+J.delWrite,
+ use:'You want the safe default. If the cache dies, reads still work, only slower.',watch:'The first read of every key is slow, and each caller has to follow the same steps.'},
+{id:'read-through',kind:'read',name:'Read-through',idea:'The app only talks to the cache. A loader inside the cache fetches whatever is missing.',
+ wires:['app-cache','cache-db'],read:(S,k)=>throughRead(S,k,false),write:deleteWrite,extra:['app-db'],story:['read','read','crash','read'],
+ code:`|// Set up once (Caffeine)
+|LoadingCache<String, Price> cache = Caffeine.newBuilder()
+|    .expireAfterWrite(Duration.ofSeconds(10))
+l1|    .build(key -> db.find(key));
+|
+|Price read(String key) {
+r1|    return cache.get(key);
+|}
+|
+|void write(String key, Price price) {
+w1|    db.save(key, price);
+w2|    cache.invalidate(key);
+|}`,
+ use:'Many places read the same data and you want the loading rule in one spot.',watch:'The cache is now in the path of every read, so an outage hurts more.'},
+{id:'refresh-ahead',kind:'read',name:'Refresh-ahead',idea:'Like read-through, but an ageing entry is reloaded in the background before it expires.',
+ wires:['app-cache','cache-db'],extra:['app-db'],read:(S,k)=>throughRead(S,k,true),write:deleteWrite,story:['read','ext','skip','skip','read','read'],
+ code:`|// Set up once (Caffeine)
+|LoadingCache<String, Price> cache = Caffeine.newBuilder()
+l2|    .refreshAfterWrite(Duration.ofSeconds(6))
+|    .expireAfterWrite(Duration.ofSeconds(10))
+l1|    .build(key -> db.find(key));
+|
+|Price read(String key) {
+r1|    return cache.get(key); // old copy now, reload after
+|}
+|
+|void write(String key, Price price) {
+w1|    db.save(key, price);
+w2|    cache.invalidate(key);
+|}`,
+ use:'A few keys are read constantly and must never be slow, such as a home page.',watch:'The read that triggers the reload still gets the old value. Quiet keys expire as usual.'},
+{id:'write-through',kind:'write',name:'Write-through',idea:'Write to the cache, which saves to the database before it answers.',
+ wires:['app-cache','cache-db'],extra:['app-db'],read:asideRead,write:throughWrite,story:['write','read','crash','read'],
+ code:`|void write(String key, Price price) {
+w1|    cache.put(key, price);
+|}
+|
+|// Inside the cache layer
+|void put(String key, Price price) {
+s1|    db.save(key, price);          // wait for it
+s2|    store.set(key, price, TTL);
+|}
+|
+`+J.asideRead,
+ use:'Data is read soon after it is written, and it has to be right.',watch:'Every write pays for both trips, including writes nobody will read.'},
+{id:'write-behind',kind:'write',name:'Write-behind',idea:'Write to the cache and answer at once. The database is updated later. Also called write-back.',
+ wires:['app-cache','cache-db'],extra:['app-db'],read:asideRead,write:behindWrite,flush,story:['write','write','skip','write','crash','read'],
+ code:`|void write(String key, Price price) {
+w1|    cache.put(key, price);
+|}
+|
+|// Inside the cache layer
+|void put(String key, Price price) {
+s1|    store.set(key, price);
+s1|    unsaved.put(key, price);      // ConcurrentHashMap
+|}
+|
+|@Scheduled(fixedDelay = 2000)
+|void flush() {
+|    unsaved.forEach((key, price) -> {
+f1|        db.save(key, price);
+f2|        unsaved.remove(key, price); // only if unchanged
+|    });
+|}
+|
+`+J.asideRead,
+ use:'Writes come in bursts and losing a few is acceptable: view counts, sensor data.',watch:'If the cache dies before a flush, those writes are gone although the app was told they were saved.'},
+{id:'write-around',kind:'write',name:'Write-around',idea:'Write straight to the database and leave the cache alone. Reads fill it later.',
+ wires:['app-cache','app-db'],read:asideRead,write:aroundWrite,story:['read','write','read','skip','skip','skip','read'],
+ code:`|void write(String key, Price price) {
+w1|    db.save(key, price);
+|    // the cache is not touched
+|}
+|
+`+J.asideRead,
+ use:'Data is written often and rarely read back, such as logs and imports.',watch:'A key that was already cached stays stale until it expires. Add a delete and you have the cache-aside write.'},
+];
+
+function*op(S,st,name,k){
+  if(name==='read')return yield*st.read(S,k);
+  if(name==='write')return(yield*st.write(S,k,(S.cache[k]?.dirty?S.cache[k].v:S.db[k])+5))||'';
+  if(name==='skip'){
+    if(st.flush)yield*st.flush(S);
+    const gone=KEYS.filter(x=>S.cache[x]&&S.cache[x].age+4>=TTL);
+    yield at('cache','',`4 seconds pass.${gone.length?` ${gone.join(' and ')} reached ${TTL} s and expired.`:''}`,()=>{for(const x of KEYS){const e=S.cache[x];if(e&&(e.age+=4)>=TTL)delete S.cache[x]}});
+  }
+  if(name==='ext')yield at('db','',`Another service raises ${k} by $7 in the database. ${S.cache[k]?'The cache has no idea.':''}`,()=>S.db[k]+=7);
+  if(name==='crash'){
+    const d=KEYS.filter(x=>S.cache[x]?.dirty);
+    yield at('cache','',d.length?`The cache restarts empty. Unsaved ${d.join(' and ')} is lost for good.`:`The cache restarts empty. Nothing is lost, since the database has everything.`,()=>{S.cache={};S.lost+=d.length});
+    return d.length?'data lost':'';
+  }
+  return'';
+}
+const LABEL={read:'Read',write:'Write',skip:'Skip 4 s',ext:'DB changed',crash:'Crash'};
+
+/* run without drawing: used for the comparison */
+function measure(st,names){const S=fresh();let w=0,b=0,r;for(const n of names){w=b=0;const g=op(S,st,n,'tea');while(!(r=g.next()).done){r.value.act?.();r.value.bg?b+=r.value.ms:w+=r.value.ms}}return{w,b,tag:r.value}}
+
+/* ---------- drawing ---------- */
+let cur=LIST[0],S=fresh(),key='tea',log=[],queue=[],run=null,playing=true,once=false,speed=1,raf=0;
+function rows(){
+  $('cacherows').innerHTML=KEYS.map(k=>{const e=S.cache[k];if(!e)return`<div class="kv none">${k}<span style="margin-left:auto;font-size:14px">empty</span></div>`;
+    const tag=e.dirty?'<em class="dirty">unsaved</em>':e.v!==S.db[k]?'<em class="stale">stale</em>':'';
+    return`<div class="kv">${k} <b>$${e.v}</b>${tag}<i style="width:${100*(1-e.age/TTL)}%"></i></div>`}).join('');
+  $('dbrows').innerHTML=KEYS.map(k=>`<div class="kv">${k} <b>$${S.db[k]}</b></div>`).join('');
+  $('appsay').textContent=run?.waiting?`Waiting, ${run.w} ms`:S.got==='saved'?'Told: saved':S.got?`Has ${S.got}`:'Ready';
+}
+const bar=(w,b,max=42,note='')=>`<span class="bar">${w?`<u style="width:${w/max*48}%"></u>`:''}${b?`<u class="b" style="width:${b/max*48}%"></u>`:''}${w||!b?w+' ms':b+' ms later'}${note}</span>`;
+function drawLog(){
+  $('log').innerHTML=log.length?log.slice(-6).map(l=>`<li><span>${esc(l.name)}${l.tag?`, ${esc(l.tag)}`:''}</span>${l.w||l.b?bar(l.w,l.b,90):'<span></span>'}</li>`).join(''):'<li style="display:block">Send a request to start the log.</li>';
+}
+const codeHtml=(src,on)=>src.split('\n').map(l=>{const i=l.indexOf('|'),t=l.slice(0,i);return`<span${on&&t===on?' class="on"':''}>${esc(l.slice(i+1))}</span>`}).join('');
+let shown='';
+function code(on){const s=cur.id+on;if(s===shown)return;shown=s;const p=$('src'),x=p.scrollLeft;p.innerHTML=codeHtml(cur.code,on);p.scrollLeft=x}
+
+/* wires, measured from the boxes */
+const ends={};
+function wires(){
+  const W=$('world').clientWidth,H=$('world').clientHeight,a=$('app'),c=$('cache'),d=$('db');
+  const cy=H-c.offsetHeight/2;
+  ends['app-cache']=[W/2-a.offsetWidth/4,a.offsetHeight,c.offsetWidth/2,H-c.offsetHeight];
+  ends['app-db']=[W/2+a.offsetWidth/4,a.offsetHeight,W-d.offsetWidth/2,H-d.offsetHeight];
+  ends['cache-db']=[c.offsetWidth,cy,W-d.offsetWidth,cy];
+  for(const w in ends){const[x,y,X,Y]=ends[w];$('w-'+w).setAttribute('d',`M${x} ${y}L${X} ${Y}`);$('w-'+w).setAttribute('class',cur.wires.includes(w)?'':'off')}
+}
+const world=new ResizeObserver(wires);world.observe($('world'));
+function place(s,t){
+  const p=$('pk');if(s.from===s.to){p.style.visibility='hidden';return}
+  const w=ends[s.from+'-'+s.to],e=w||ends[s.to+'-'+s.from],[x,y,X,Y]=w?e:[e[2],e[3],e[0],e[1]];
+  t=t<.5?2*t*t:1-2*(1-t)**2;
+  const W=$('world').clientWidth,cx=x+(X-x)*t,cyy=y+(Y-y)*t,h=p.offsetWidth/2;
+  p.style.transform=`translate(${Math.max(0,Math.min(W-2*h,cx-h))}px,${cyy-17}px)`;p.style.visibility='visible';
+}
+
+/* ---------- playback ---------- */
+function start(name,k){
+  run={name,k,gen:op(S,cur,name,k),w:0,b:0,waiting:name==='read'||name==='write',step:null};next();
+}
+function next(){
+  const r=run.gen.next();
+  if(r.done){
+    log.push({name:`${LABEL[run.name]}${/read|write|ext/.test(run.name)?' '+run.k:''}`,tag:r.value,w:run.w,b:run.b});
+    run=null;$('pk').style.visibility='hidden';lit();rows();drawLog();buttons();
+    if(queue.length)start(...queue.shift());return;
+  }
+  const s=run.step=r.value;run.t=0;if(s.bg)run.waiting=false;
+  $('say').textContent=s.say;code(s.line);$('pk').textContent=s.text;$('pk').className='pk'+(s.bg?' bg':'');
+  lit(s.from);place(s,0);rows();buttons();
+}
+function lit(n){for(const x of['app','cache','db'])$(x).classList.toggle('lit',x===n)}
+let last=0;
+function tick(now){
+  const dt=Math.min(60,now-last);last=now;
+  if(run&&(playing||once)){
+    const s=run.step,dur=(s.from===s.to?2000:s.ms>=D?2100:1500)/speed,move=still?0:.55;
+    run.t+=dt/dur;
+    if(run.t>=(s.from===s.to?.15:move)&&!run.landed){run.landed=true;place(s,1);lit(s.to);s.act?.();s.bg?run.b+=s.ms:run.w+=s.ms;
+      if(s.to==='app'&&!s.bg&&(S.got||'')&&run.name)run.waiting=run.waiting&&!/^(\$|ok)/.test(s.text);rows()}
+    else if(!run.landed)place(s,Math.min(1,run.t/move));
+    if(run.t>=1){run.landed=false;once=false;next()}
+  }
+  requestAnimationFrame(tick);
+}
+function buttons(){
+  $('pause').textContent=playing?'Pause':'Resume';$('step').disabled=!run&&!queue.length;$('story').textContent='Play the story';
+}
+function ask(name){queue.push([name,key]);if(queue.length>8)queue.length=8;if(!run)start(...queue.shift());buttons()}
+function reset(){S=fresh();run=null;queue=[];log=[];once=false;$('pk').style.visibility='hidden';lit();code('');$('say').textContent='Choose a product, then read or write it.';rows();drawLog();buttons()}
+function story(){reset();playing=true;queue=cur.story.map(n=>[n,'tea']);start(...queue.shift());buttons()}
+for(const n of['read','write','skip','ext','crash'])$('op-'+n).onclick=()=>{if(!playing&&!run)playing=true;ask(n)};
+$('story').onclick=story;$('reset').onclick=()=>{playing=true;reset()};
+$('pause').onclick=()=>{playing=!playing;once=false;buttons()};
+$('step').onclick=()=>{playing=false;once=true;buttons()};
+$('speed').onclick=()=>{speed=speed===1?2:speed===2?.5:1;$('speed').textContent=`Speed ${speed===.5?'½':speed}×`};
+$('copy').onclick=async()=>{const t=cur.code.split('\n').map(l=>l.slice(l.indexOf('|')+1)).join('\n');
+  try{await navigator.clipboard.writeText(t);$('copy').textContent='Copied'}catch{$('copy').textContent='Select the code to copy'}setTimeout(()=>$('copy').textContent='Copy code',1600)};
+const keys=()=>{$('keys').innerHTML='<span>Product</span>'+KEYS.map(k=>`<button id="k-${k}" aria-pressed="${k===key}">${k}</button>`).join('');for(const k of KEYS)$('k-'+k).onclick=()=>{key=k;keys();$('k-'+k).focus()}};
+for(const kind of['read','write'])$('tabs-'+kind).innerHTML=LIST.filter(s=>s.kind===kind).map(s=>`<button id="t-${s.id}">${s.name}</button>`).join('');
+function pick(id){
+  cur=LIST.find(s=>s.id===id)||LIST[0];shown='';
+  for(const s of LIST)$('t-'+s.id).setAttribute('aria-pressed',s===cur);
+  $('name').textContent=cur.name;$('idea').textContent=cur.idea;$('src').scrollLeft=0;wires();code('');story();
+}
+for(const s of LIST)$('t-'+s.id).onclick=()=>{if(location.hash==='#'+s.id)pick(s.id);else location.hash=s.id};
+addEventListener('hashchange',()=>pick(location.hash.slice(1)));
+
+/* ---------- comparison, from the same model ---------- */
+$('cmp').innerHTML=LIST.map(s=>{
+  const r=[['First read',measure(s,['read'])],['Repeat read',measure(s,['read','read'])],['Write',measure(s,s.flush?['write']:['read','write'])],['Next read',measure(s,['read','write','read'])]];
+  if(s.flush){const f=measure(s,['write','skip']);r[2][1].b=f.b}
+  return`<article><h3>${s.name}</h3><div class="t">${r.map(([n,m])=>`<span>${n}</span>${bar(m.w,m.b,42,m.tag==='stale hit'?', stale':'')}`).join('')}</div><dl><div><dt>Use it when: </dt><dd>${esc(s.use)}</dd></div><div><dt>Watch for: </dt><dd>${esc(s.watch)}</dd></div></dl></article>`}).join('');
+
+/* ---------- stampede ---------- */
+let single=false,timers=[];
+const herdCode={n:`|Price hit = cache.get(key);
+|if (hit == null) {            // everyone gets here
+q|    hit = db.find(key);       // everyone queries
+|    cache.set(key, hit, TTL);
+|}
+|return hit;`,s:`|// Caffeine runs the loader once per key;
+|// other callers for that key wait for it
+q|return cache.get(key, k -> db.find(k));`};
+const dot=(i,n,z)=>{const c=6;return`left:calc(${[4,39,71][z]}% + ${i%c*15}px);top:${42+(i/c|0)*19}px`};
+function herd(){
+  const n=+$('herdn').value;timers.forEach(clearTimeout);timers=[];
+  $('herdv').textContent=n;$('herdq').textContent=single?1:n;$('herdt').textContent=single?'database query, shared by everyone':'identical database queries';
+  $('herdc').innerHTML=codeHtml(single?herdCode.s:herdCode.n,'q');
+  $('herdp').textContent=single?'This covers one process. Across many servers, take a short lock in the shared cache (Redis SET with NX and PX) so one server reloads. Adding a little randomness to each expiry time also stops many keys from expiring together.':'A busy key can turn one expiry into enough load to slow the database, which makes the reload take longer and lets even more requests pile up.';
+  $('h-naive').setAttribute('aria-pressed',!single);$('h-single').setAttribute('aria-pressed',single);
+  $('herd').querySelectorAll('s').forEach(e=>e.remove());
+  $('herd').insertAdjacentHTML('beforeend',Array.from({length:n},(_,i)=>`<s style="${dot(i,n,0)}"></s>`).join(''));
+}
+function stampede(){
+  herd();const d=[...$('herd').querySelectorAll('s')],n=d.length;
+  const go=(z,ms,f=()=>true)=>timers.push(setTimeout(()=>d.forEach((e,i)=>{if(!f(i)){if(z===2)e.className='w';return}e.style.cssText=dot(i,n,z)}),ms));
+  $('herdq').textContent=0;go(1,60);go(2,1100,i=>!single||i===0);
+  timers.push(setTimeout(()=>$('herdq').textContent=single?1:n,1900));
+  go(1,2900);timers.push(setTimeout(()=>d.forEach(e=>e.className=''),3000));go(0,3900);
+}
+$('herdn').oninput=herd;$('h-naive').onclick=()=>{single=false;stampede()};$('h-single').onclick=()=>{single=true;stampede()};$('h-run').onclick=stampede;
+
+/* ---------- race ---------- */
+let ver=false,raceT=0;
+const base=[['Looks in the cache: miss','','empty','$20'],['Reads $20 from the database, then stalls','','empty','$20'],['','Saves $25','empty','$25'],['','Deletes the key (nothing there)','empty','$25']];
+function race(on=-1){
+  const r=[...base,ver?['Tries to store $20, version 1. Refused','','empty','$25']:['Wakes up and stores $20','','$20 stale','$25']];
+  $('seq').innerHTML='<li class="hd"><span>Slow reader</span><span>Writer</span><span>Cache</span><span>DB</span></li>'+r.map((x,i)=>`<li${i===on?' class="on"':''}><span>${x[0]}</span><span>${x[1]}</span><strong>${x[2].replace(' ','<br>')}</strong><strong>${x[3]}</strong></li>`).join('');
+  $('raceh').textContent=ver?'The late store is refused':'The old price stays until it expires';
+  $('racep').textContent=ver?'The delete leaves a short-lived marker holding the newest version. A store with an older version loses. In Redis, the compare and the set must run together, for example in a Lua script.':'It is rare, because the reader has to stall between two lines while a whole write finishes. A time to live on every key limits the damage, and for many apps that is enough.';
+  $('racec').innerHTML=codeHtml(ver?`|void write(String key, Price price) {
+|    long v = db.saveAndBumpVersion(key, price);
+|    cache.deleteAndRemember(key, v);
+|}
+|
+|Price load(String key) {
+|    Versioned<Price> row = db.findVersioned(key);
+q|    cache.setIfNewer(key, row, TTL);  // atomic
+|    return row.value();
+|}`:`|Price read(String key) {
+|    Price hit = cache.get(key);
+|    if (hit != null) return hit;
+|
+|    Price price = db.find(key);
+|    // <- a write can finish right here
+q|    cache.set(key, price, TTL);
+|    return price;
+|}`,'q');
+  $('r-plain').setAttribute('aria-pressed',!ver);$('r-ver').setAttribute('aria-pressed',ver);
+}
+function playRace(){clearInterval(raceT);let i=0;race(0);raceT=setInterval(()=>{if(++i>4){clearInterval(raceT);return}race(i)},1300)}
+$('r-plain').onclick=()=>{ver=false;playRace()};$('r-ver').onclick=()=>{ver=true;playRace()};$('r-play').onclick=playRace;
+
+keys();herd();race();pick(location.hash.slice(1));
+requestAnimationFrame(t=>{last=t;tick(t)});
+}
+</script>
+</body>
+</html>
